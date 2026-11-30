@@ -75,6 +75,12 @@ Also want volume to not be max, so change
 LIBRESPOT_INITIAL_VOLUME="60"
 ```
 
+and autoplay off:
+
+```
+LIBRESPOT_AUTOPLAY="off"
+```
+
 in /etc/raspotify/conf
 
 Note confusion between controlling from ios device: ie airplay vs spotify connect. There are 2 different
