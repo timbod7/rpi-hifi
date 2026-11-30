@@ -35,7 +35,8 @@ The project repo owns the program, and `nix-config` owns the machine, as for `my
   - PipeWire, system-wide, with the PulseAudio protocol on `/run/pulse/native`. That socket belongs
     to the group `pipewire`.
   - AirPlay: `services.shairport-sync`, over the Pulse protocol.
-  - Spotify Connect: a `librespot` unit, volume 60, autoplay off, fixed zeroconf port 5354.
+  - Spotify Connect: a `librespot` unit, 320 kbps (Premium), volume 60, autoplay off, fixed
+    zeroconf port 5354. Its output format is still the default, S16 (see "Clipping indicator").
   - The display service, with `monitorSource` set to the name from the old install.
 - Wifi is written but switched off (`wifiReady = false`), see below.
 
@@ -79,6 +80,46 @@ The project repo owns the program, and `nix-config` owns the machine, as for `my
      `hosts/dkz-laptop/default.nix`, and the new `hosts/hifi/default.nix`.
    - The old wifi password and a password hash are still in this repo's git history (earlier
      versions of `notes.md`). Rotate the wifi password if the repo is ever shared.
+
+## Clipping indicator (planned, not implemented)
+
+The concern is clipping in the audio. The idea: librespot sends F32 samples to PipeWire, the display
+reads them as F32, and the display flags any sample that reaches full scale.
+
+**Why F32 is needed.** Checked in the librespot 0.8.0 source (the version nixpkgs has):
+- Internally librespot works in 64-bit floats (`f64`): decoder output, volume, normalisation and
+  dithering. The format conversion takes `&[f64]`.
+- With the default `--format S16`, the last step saturates each sample at full scale, so a loud
+  decoded peak is clipped inside librespot, before PipeWire or the display can see it. This is what
+  the host config does today.
+- With `--format F32` the PulseAudio backend opens a `FLOAT32NE` stream, and the last step is a plain
+  `as f32` cast with no clamping, so a sample above 1.0 reaches PipeWire above 1.0. (The backend's
+  "F64 becomes F32" case applies only to `--format F64`, which would not be used.)
+
+**What to change.**
+1. `nix-config`, `hosts/hifi/default.nix`: add `"--format" "F32"` to the librespot `ExecStart`.
+2. This repo, `hifi-display/src/audio.rs`: `AudioView` already records as `FLOAT32NE`, 2 channels at
+   44.1 kHz, but `read_average` returns only the mean absolute level per block (8820 samples, 0.2 s).
+   Also track the peak magnitude per block, and optionally how many samples are at or above 1.0, so
+   a single peak can be told from sustained clipping.
+3. `hifi-display/src/main.rs` and `display.rs`: draw a "CLIP" marker, or invert a bar, when the
+   peak reaches 1.0, and hold it for a second or two so a short peak is still visible. The layout
+   today is the clock and CPU at the top and the two level bars at y=27 and y=47 on the 128x64 screen.
+
+**Caveats, to check on the Pi.**
+- **Where the monitor taps.** The display reads the output's monitor source. In PulseAudio the
+  monitor is taken after the sink's volume, so it includes any volume boost. Whether PipeWire does the
+  same is not verified. Check by watching the meter while changing the sink volume. The meter only
+  measures the right place if the monitor is after the volume.
+- **Where the real clip happens.** PipeWire mixes in float and clips when it converts to the DAC's
+  integer format. Anything the display can't see: inter-sample peaks that reconstruct above full scale
+  in the DAC's filter, and clipping in the amplifier after the DAC.
+- **AirPlay.** shairport-sync's own output format is probably S16 (not checked), so its overs are
+  clipped before the meter. Changing that is a `shairport-sync` setting still to be looked up.
+- **The old volume boost.** The previous install raised the sink to 175% with `pactl` because the
+  level was too low. That gain makes clipping more likely, so the meter is the way to decide whether
+  it is safe. The alternatives are the DAC overlay's `24db_digital_gain`, or librespot's volume
+  normalisation, whose limiter reduces gain to avoid clipping.
 
 ## Picking it up again
 
