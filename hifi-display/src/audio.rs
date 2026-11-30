@@ -5,6 +5,11 @@ use psimple::Simple;
 use pulse::stream::Direction;
 use pulse::sample::{Spec, Format};
 
+// The PulseAudio source to measure: the monitor of the sound card's output. Its
+// name depends on the card and the OS, so the service sets HIFI_MONITOR_SOURCE;
+// the default is what Raspberry Pi OS called the on-board card.
+const DEFAULT_MONITOR_SOURCE: &str = "alsa_output.platform-soc_sound.stereo-fallback.monitor";
+
 pub struct AudioView {
     pa_simple: Simple,
 }
@@ -17,12 +22,15 @@ impl AudioView {
             rate: 44100,
         };
         assert!(spec.is_valid());
-    
+
+        let monitor = std::env::var("HIFI_MONITOR_SOURCE")
+            .unwrap_or_else(|_| DEFAULT_MONITOR_SOURCE.to_string());
+
         let pa_simple = Simple::new(
                 None,                   // Use the default server
                 "HifiControl",            // Our application’s name
                 Direction::Record,         // We want a playback stream
-                Some("alsa_output.platform-soc_sound.stereo-fallback.monitor"),
+                Some(&monitor),
                 "HifiControl",     // Description of our stream
                 &spec,                      // Our sample format
                 None,                      // Use default channel map
