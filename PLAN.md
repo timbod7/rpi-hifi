@@ -1,7 +1,7 @@
 # Moving the hifi streamer to NixOS: plan and status
 
-Written 2026-11-30, to pick the work up again later. Nothing here has been built into an image or
-run on the Pi yet.
+Written 2026-11-30, updated 2026-12-04, to pick the work up again later. Nothing here has been run on
+the Pi yet. The SD image was being built on the laptop when this was updated.
 
 ## Goal
 
@@ -16,21 +16,25 @@ The project repo owns the program, and `nix-config` owns the machine, as for `my
 - **This repo (`rpi-hifi`)**: `flake.nix`, `module.nix` (`services.hifi-display`),
   `hifi-display/package.nix`, a dev shell. The display program reads the audio source it measures
   from `HIFI_MONITOR_SOURCE`.
-- **`nix-config`** (`~/personal/repos/nix-config`): `hosts/hifi/default.nix` (everything about the
-  Pi), the `hifi` host and the `hifi-image` package in `flake.nix`, aarch64 emulation in
-  `hosts/dkz-laptop/default.nix`, and a README row.
+- **`nix-config`** (`~/personal/repos/nix-config`, branch `rpi-hifi`, rebased on `main`):
+  `hosts/hifi/default.nix` (everything about the Pi), the `hifi` host and the `hifi-image` package in
+  `flake.nix`, aarch64 emulation in `hosts/dkz-laptop/default.nix`, and a README row.
 
 ## What is done
 
 - `hifi-display` builds with Nix (checked natively on x86_64; the aarch64 build is not tried).
   The two git dependencies, `profont` and `ssd1306`, have their `outputHashes` in `package.nix`.
 - `nix-config`'s `hosts/hifi` evaluates, and so does the laptop's config with the new inputs.
-  - Pi 4 hardware via `nixos-hardware`, built as an SD image (`sd-image-aarch64`).
+  - Pi 4 kernel, firmware and u-boot from [`nixos-raspberrypi`](https://github.com/nvmd/nixos-raspberrypi),
+    built as an SD image with its `sd-image` module. Its Cachix cache
+    (`nixos-raspberrypi.cachix.org`, set in that flake's `nixConfig`) has the kernel, so it is fetched,
+    not built; see "The kernel" below.
   - ssh by key only, user `app`; sudo needs no password and `app` is a trusted nix user, so
     `nixos-rebuild --target-host` works.
-  - I2C bus 1 at 400 kHz (`hardware.raspberry-pi."4".i2c1`).
-  - DAC: a **Raspberry Pi DAC Pro** (PCM512x), overlay `rpi-dacpro`. The overlay exists in the
-    kernel tag in use (`stable_20261127`). It turns on I2S and the codec, so `dtparam=i2s=on`
+  - I2C bus 1 at 400 kHz, as `dtparam`s in `config.txt` (`hardware.raspberry-pi.config.all`).
+  - DAC: a **Raspberry Pi DAC Pro** (PCM512x), overlay `rpi-dacpro`, enabled in `config.txt` for the
+    firmware to load, as Raspberry Pi OS does. The overlay is in the cached kernel
+    (`dtbs/overlays/rpi-dacpro.dtbo`, checked). It turns on I2S and the codec, so `dtparam=i2s=on`
     from the old notes is not needed.
   - PipeWire, system-wide, with the PulseAudio protocol on `/run/pulse/native`. That socket belongs
     to the group `pipewire`.
@@ -42,22 +46,12 @@ The project repo owns the program, and `nix-config` owns the machine, as for `my
 
 ## What is not done
 
-1. **The Pi kernel has not been built, and building it is slow.** It comes from `nixos-hardware`,
-   and cache.nixos.org does not have it. With the laptop emulating aarch64 (QEMU) that is many hours
-   (not timed), and any change to the compiler or tools it is built with rebuilds it. Options, with
-   my recommendation first:
-   1. **Cross-compile just the kernel** on the laptop (`pkgsCross`), for minutes rather than hours.
-      Same kernel, same overlay. Needs some Nix, and may hit cross-build snags. Not tried.
-   2. **Build it under emulation once**, overnight, and keep the result (a binary cache, or
-      `nix copy`). Simple, but every kernel-affecting update repeats it.
-   3. **Mainline aarch64 kernel**, from the cache. No build, but `rpi-dacpro` refers to device-tree
-      labels the mainline Pi 4 tree does not have, so the DAC overlay would have to be rewritten and
-      tested on hardware. Riskiest for the audio.
-   - Also possible with 1 or 2: a separate, rarely updated nixpkgs input for this host, so the
-     kernel is rebuilt only when chosen.
+1. **The first build.** `nix build .#hifi-image` on the laptop, with `--accept-flake-config` (or as a
+   trusted nix user) so the nixos-raspberrypi cache is used. `hifi-display` is Rust and is built
+   locally under QEMU; everything else should be fetched. Not yet known: how long that takes.
 2. **Nothing is verified on the Pi.**
-   - That `rpi-dacpro.dtbo` ends up at `dtbs/overlays/rpi-dacpro.dtbo` in the kernel's output,
-     where the config looks for it.
+   - That the firmware loads `rpi-dacpro` from `config.txt` through u-boot: `aplay -l` should show
+     the DAC.
    - That the system-wide PipeWire gives AirPlay, Spotify and the display one shared server. If
      the three service users fight over the socket, fall back to a user-session PipeWire with
      lingering, for one user running all three.
@@ -72,14 +66,24 @@ The project repo owns the program, and `nix-config` owns the machine, as for `my
    WirePlumber rule once the sink's name is known. The DAC overlay also has a `24db_digital_gain`
    parameter that lets the codec's own volume go above 0 dB, which may be the cleaner fix, but the
    overlay mechanism used here does not take parameters.
-5. **Housekeeping, before anything is committed in `nix-config`:**
-   - `nix-config/flake.nix` points `rpi-hifi` at a temporary local clone
-     (`git+file:///tmp/...?ref=nixos`), and so does `flake.lock`. Push this repo, switch the input to
-     `git+ssh://git@github.com/timbod7/rpi-hifi`, and run `nix flake update rpi-hifi`.
-   - The `nix-config` changes are uncommitted: `flake.nix`, `flake.lock`, `README.md`,
-     `hosts/dkz-laptop/default.nix`, and the new `hosts/hifi/default.nix`.
+5. **Housekeeping.**
+   - The `rpi-hifi` input in `nix-config` is `github:timbod7/rpi-hifi/nixos`, and the changes are
+     committed on `nix-config`'s `rpi-hifi` branch. Not yet merged into `main`.
    - The old wifi password and a password hash are still in this repo's git history (earlier
      versions of `notes.md`). Rotate the wifi password if the repo is ever shared.
+   - `nixos-raspberrypi`'s nixpkgs is not made to follow `nix-config`'s: the cache holds the kernel
+     built against the nixpkgs it locks (nixos-26.05). The hifi host therefore runs 26.05
+     (`stateVersion` is `26.05`), not unstable. Making it follow ours would rebuild the kernel.
+     `nix flake update nixos-raspberrypi` is what moves the kernel, and it needs the cache to have
+     been updated too.
+
+## The kernel
+
+The Pi kernel is the vendor tree (6.18.64 at the time), not mainline, from `nixos-raspberrypi`. The
+kernel path in the `hifi` config is the same store path as in its cache (checked 2026-12-04 against
+the narinfo on Cachix, for both the `out` and `modules` outputs). Options considered, and why not:
+cross-compiling it ourselves, or building it under QEMU, were the fallbacks if no cache had it; the
+mainline kernel was rejected because `rpi-dacpro` needs device-tree labels it does not have.
 
 ## Clipping indicator (planned, not implemented)
 
@@ -123,8 +127,8 @@ reads them as F32, and the display flags any sample that reaches full scale.
 
 ## Picking it up again
 
-1. Decide the kernel option above, and try it with the kernel alone before the whole image:
-   `nix build .#nixosConfigurations.hifi.config.boot.kernelPackages.kernel` in `nix-config`.
+1. Check the kernel is fetched, not built: `nix build --dry-run --accept-flake-config
+   .#hifi-image` in `nix-config` should not list `linux_rpi-bcm2711` among the derivations to build.
 2. Build the image: `nix build .#hifi-image`. Use a **spare SD card** and keep the current one
    untouched as the fallback. Check the device with `lsblk` before `dd`.
 3. First boot over ethernet. Check `aplay -l` (the DAC), `i2cdetect -y 1` (`3c`, the display),
@@ -135,6 +139,9 @@ reads them as F32, and the display flags any sample that reaches full scale.
 
 ## Where the choices came from
 
+- `nixos-raspberrypi`, not `nixos-hardware`: it has a binary cache with the Pi kernel, where
+  `nixos-hardware`'s kernel would have been hours under emulation. It also drives the firmware
+  `config.txt` and u-boot.
 - PipeWire, not PulseAudio or plain ALSA: it keeps the display's `libpulse` code and the monitor
   source working unchanged, and does the mixing, so the two players can share the DAC.
 - System-wide PipeWire: nobody is logged in on the Pi. NixOS advises against it for desktops, and
